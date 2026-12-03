@@ -267,23 +267,68 @@ def llamaswap_running(root, transport=None):
     return running if isinstance(running, list) else None
 
 
+def _split_windows_command(command):
+    """Split a Windows command line keeping backslashes literal and handling
+    quoted flag values such as `--model="C:\\My Models\\qwen.gguf"`."""
+    words = []
+    current = []
+    quote = None
+    in_token = False
+    for ch in command or "":
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                current.append(ch)
+        elif ch in "\"'":
+            quote = ch
+            in_token = True
+        elif ch.isspace():
+            if in_token:
+                words.append("".join(current))
+                current = []
+                in_token = False
+        else:
+            current.append(ch)
+            in_token = True
+    if quote is not None:
+        return None
+    if in_token:
+        words.append("".join(current))
+    return words
+
+
 def command_flag(command, *names, windows=None):
     """A flag's value in a llama-server command line, as /running shows it."""
     windows = os.name == "nt" if windows is None else windows
-    try:
-        # POSIX splitting reads a Windows path's backslashes as escapes.
-        words = shlex.split(command or "", posix=not windows)
-    except ValueError:
-        return None
     if windows:
-        words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
-    for index, word in enumerate(words):
+        words = _split_windows_command(command)
+        if words is None:
+            return None
+    else:
+        try:
+            words = shlex.split(command or "", posix=True)
+        except ValueError:
+            return None
+    found = None
+    index = 0
+    while index < len(words):
+        word = words[index]
+        matched = False
         for name in names:
             if word == name and index + 1 < len(words):
-                return words[index + 1]
+                found = words[index + 1]
+                index += 2
+                matched = True
+                break
             if word.startswith(name + "="):
-                return word.split("=", 1)[1]
-    return None
+                found = word.split("=", 1)[1]
+                index += 1
+                matched = True
+                break
+        if not matched:
+            index += 1
+    return found
 
 
 def llamaswap_models(url, transport=None):

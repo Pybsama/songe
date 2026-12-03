@@ -1630,6 +1630,16 @@ def test_llama_swap_commands_keep_windows_paths():
     assert discovery.command_flag(command, "-m", windows=True) == r"C:\models\qwen.gguf"
     quoted = r'"C:\llama\llama-server.exe" --model "C:\My Models\qwen.gguf"'
     assert discovery.command_flag(quoted, "--model", windows=True) == r"C:\My Models\qwen.gguf"
+    equals_quoted = r'"C:\llama\llama-server.exe" --model="C:\My Models\qwen.gguf" --ctx-size="16384"'
+    assert discovery.command_flag(equals_quoted, "-m", "--model", windows=True) == r"C:\My Models\qwen.gguf"
+    assert discovery.command_flag(equals_quoted, "-c", "--ctx-size", windows=True) == "16384"
+    single_quoted = r"llama-server.exe -m='C:\My Models\qwen.gguf'"
+    assert discovery.command_flag(single_quoted, "-m", "--model", windows=True) == r"C:\My Models\qwen.gguf"
+    apostrophe = r'''llama-server.exe --model="C:\Users\O'Brien\qwen.gguf"'''
+    assert discovery.command_flag(apostrophe, "--model", windows=True) == r"C:\Users\O'Brien\qwen.gguf"
+    assert discovery.command_flag('llama-server.exe --model="C:\\unclosed', "--model", windows=True) is None
+    overridden = r'llama-server.exe -c 4096 --ctx-size="16384"'
+    assert discovery.command_flag(overridden, "-c", "--ctx-size", windows=True) == "16384"
     assert discovery.command_flag(command, "-m", windows=False) != r"C:\models\qwen.gguf"
 
 
