@@ -18,8 +18,11 @@ import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 HUB = "https://huggingface.co"
+_HF_HOSTS = frozenset({"huggingface.co", "www.huggingface.co", "hf.co", "www.hf.co"})
+_HF_NON_MODEL_PREFIXES = frozenset({"datasets", "spaces"})
 REPO = re.compile(r"^[\w.-]+/[\w.-]+$")
 KEYS = (
     "general.source.huggingface.repository",
@@ -51,14 +54,44 @@ def _text(reader, key):
 
 
 def _repo(value):
-    if not value:
+    if not value or not isinstance(value, str):
         return None
-    value = value.strip().removesuffix("/")
-    for prefix in (HUB + "/", "http://huggingface.co/", "hf.co/", "https://hf.co/"):
-        if value.startswith(prefix):
-            value = value[len(prefix) :]
-    value = "/".join(value.split("/")[:2])
-    return value if REPO.match(value) else None
+    value = value.strip()
+    from_url = False
+    if "://" in value:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme.lower() not in {"http", "https"}
+            or (parsed.hostname or "").lower() not in _HF_HOSTS
+        ):
+            return None
+        path = parsed.path
+        from_url = True
+    elif value.lower().startswith(tuple(f"{host}/" for host in _HF_HOSTS)):
+        parsed = urlsplit("https://" + value)
+        if (parsed.hostname or "").lower() not in _HF_HOSTS:
+            return None
+        path = parsed.path
+        from_url = True
+    else:
+        parsed = urlsplit(value)
+        if parsed.netloc:
+            return None
+        path = parsed.path
+    parts = [part for part in path.split("/") if part]
+    if from_url and parts:
+        if parts[0] == "models":
+            parts = parts[1:]
+        elif parts[0] in _HF_NON_MODEL_PREFIXES:
+            return None
+    if len(parts) < 2:
+        return None
+    owner = parts[0]
+    name = parts[1].removesuffix(".git")
+    if owner in {".", ".."} or name in {"", ".", ".."}:
+        return None
+    repo = f"{owner}/{name}"
+    return repo if REPO.match(repo) else None
 
 
 def candidates(reader):

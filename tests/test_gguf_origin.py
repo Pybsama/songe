@@ -452,3 +452,22 @@ def test_flow_keeps_one_progress_line(tmp_path):
         store.event("download", f"Downloading Org/M from Hugging Face · {done} of 54 GB")
     lines = [e["text"] for e in store.events(10, every_model=True)]
     assert lines == ["Downloading Org/M from Hugging Face · 20 of 54 GB"]
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("https://huggingface.co/Qwen/Qwen3-8B.git", "Qwen/Qwen3-8B"),
+        ("https://www.huggingface.co/Qwen/Qwen3-8B/tree/main", "Qwen/Qwen3-8B"),
+        ("HTTPS://HuggingFace.co/models/Qwen/Qwen3-8B?download=true#readme", "Qwen/Qwen3-8B"),
+        ("http://hf.co/Qwen/Qwen3-8B/", "Qwen/Qwen3-8B"),
+        ("hf.co/Qwen/Qwen3-8B.git", "Qwen/Qwen3-8B"),
+        ("Qwen/Qwen3-8B.git", "Qwen/Qwen3-8B"),
+        ("https://huggingface.co/datasets/Org/Dataset", None),
+        ("https://huggingface.co/spaces/Org/Demo", None),
+        ("https://github.com/ggml-org/llama.cpp", None),
+        ("../evil", None),
+    ],
+)
+def test_repo_parses_hf_url_variants_and_rejects_non_model_urls(raw, expected):
+    assert origin._repo(raw) == expected
