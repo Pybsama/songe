@@ -169,8 +169,10 @@ def child_env(path: str) -> dict:
     except (ImportError, KeyError, AttributeError):
         name = ""
     if name:
-        env.setdefault("USER", name)
-        env.setdefault("LOGNAME", name)
+        if not env.get("USER"):
+            env["USER"] = name
+        if not env.get("LOGNAME"):
+            env["LOGNAME"] = name
     return env
 
 
@@ -204,10 +206,17 @@ def flatten(messages) -> str:
     for m in messages:
         role, content = m.get("role") or "user", m.get("content")
         if isinstance(content, list):
-            content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+            content = "\n".join(
+                p["text"]
+                for p in content
+                if isinstance(p, dict) and isinstance(p.get("text"), str)
+            )
         text = str(content or "").strip()
         for call in m.get("tool_calls") or []:
-            f = call.get("function") or call
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function")
+            f = fn if isinstance(fn, dict) else call
             args = f.get("arguments")
             args = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False)
             text += ("\n" if text else "") + f"[tool call] {f.get('name')}({args})"
@@ -239,7 +248,8 @@ def codex_servers() -> list[str]:
     call (Claude Code: --strict-mcp-config): live, Codex read a canary file
     with a configured node_repl server after its shell was off, and could
     not with the servers off. A name a dotted -c key can't hold is left."""
-    home = Path(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"))
+    raw_home = (os.environ.get("CODEX_HOME") or "").strip()
+    home = Path(os.path.expanduser(raw_home or "~/.codex"))
     try:
         servers = tomllib.loads((home / "config.toml").read_text(encoding="utf-8")).get("mcp_servers")
     except (OSError, ValueError):
@@ -279,26 +289,40 @@ def _unsent(reason):
     return error
 
 
+def _nonneg_int(value) -> int:
+    if isinstance(value, bool) or value is None:
+        return 0
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+    return parsed if parsed > 0 else 0
+
+
 def _claude(stdout: str, stderr: str, code: int) -> Reply:
     data = None
     for line in reversed((stdout or "").strip().splitlines()):
         try:
-            data = json.loads(line)
-            break
+            parsed = json.loads(line)
         except ValueError:
             continue
+        if isinstance(parsed, dict):
+            data = parsed
+            break
     if not isinstance(data, dict):
         if code != 0:
             raise _failure("claude-code", f"{stdout} {stderr}")
         raise CloudError("Claude Code sent an answer Songe couldn't read")
     if data.get("is_error") or code != 0:
         raise _failure("claude-code", f"{data.get('result')} {stderr}", data.get("api_error_status"))
-    usage = data.get("usage") or {}
-    prompt = sum(int(usage.get(k) or 0) for k in
+    raw_usage = data.get("usage")
+    usage = raw_usage if isinstance(raw_usage, dict) else {}
+    prompt = sum(_nonneg_int(usage.get(k)) for k in
                  ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
-    models = list((data.get("modelUsage") or {}).keys())
+    model_usage = data.get("modelUsage")
+    models = list(model_usage.keys()) if isinstance(model_usage, dict) else []
     return Reply(text=str(data.get("result") or ""), prompt_tokens=prompt,
-                 completion_tokens=int(usage.get("output_tokens") or 0), cost_usd=0.0,
+                 completion_tokens=_nonneg_int(usage.get("output_tokens")), cost_usd=0.0,
                  cost_source="subscription", model=models[0] if models else "",
                  raw_usage=usage | {"notional_cost_usd": data.get("total_cost_usd")})
 
@@ -314,18 +338,26 @@ def _codex(stdout: str, stderr: str, code: int, answer: Path) -> Reply:
             continue
         kind = str(event.get("type") or "")
         if kind == "turn.completed":
-            usage, completed = event.get("usage") or usage, True
+            event_usage = event.get("usage")
+            if isinstance(event_usage, dict):
+                usage = event_usage
+            completed = True
         elif kind in ("error", "turn.failed"):
+            if kind == "turn.failed":
+                completed = False
             detail = event.get("message") or event.get("error") or ""
             errors.append(detail.get("message", "") if isinstance(detail, dict) else str(detail))
     text = answer.read_text(encoding="utf-8", errors="replace") if answer.exists() else ""
     # An error event on the way (a retried stream) is only a warning when the
-    # turn still completed with an answer.
-    if not (completed and text.strip()):
-        raise _failure("codex", (" ".join(errors) + " " + (stderr or "")[-600:]).strip() or "no answer")
-    return Reply(text=text.strip(), prompt_tokens=int(usage.get("input_tokens") or 0),
-                 completion_tokens=int(usage.get("output_tokens") or 0)
-                 + int(usage.get("reasoning_output_tokens") or 0),
+    # turn still completed cleanly with an answer.
+    if code != 0 or not (completed and text.strip()):
+        detail = (" ".join(errors) + " " + (stderr or "")[-600:]).strip()
+        if not detail:
+            detail = f"exit {code}" if code != 0 else "no answer"
+        raise _failure("codex", detail)
+    return Reply(text=text.strip(), prompt_tokens=_nonneg_int(usage.get("input_tokens")),
+                 completion_tokens=_nonneg_int(usage.get("output_tokens"))
+                 + _nonneg_int(usage.get("reasoning_output_tokens")),
                  cost_usd=0.0, cost_source="subscription", raw_usage=usage)
 
 
