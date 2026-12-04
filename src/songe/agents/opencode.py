@@ -2,10 +2,36 @@ import copy
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlparse
 
 from .. import NAME
 from ..models.names import exposed
 from .base import JSON, Agent, NotEditable
+
+LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _providers_map(data):
+    if not isinstance(data, dict):
+        return {}
+    providers = data.get("providers") or data.get("provider")
+    return providers if isinstance(providers, dict) else {}
+
+
+def _env_dir(var, fallback):
+    value = os.environ.get(var, "").strip()
+    return Path(value) if value else fallback
+
+
+def _is_local_url(url):
+    text = str(url or "").strip()
+    if not text:
+        return False
+    try:
+        host = (urlparse(text if "://" in text else f"http://{text}").hostname or "").lower()
+    except ValueError:
+        return False
+    return host in LOCAL_HOSTS
 
 
 def context_for(config, model):
@@ -112,11 +138,12 @@ def local_model(data, reference):
         return False
     if provider in LOCAL_PROVIDERS:
         return True
-    settings = (data.get("providers") or data.get("provider") or {}).get(provider) or {}
-    url = str(
-        (settings.get("settings") or settings.get("options") or {}).get("baseURL") or ""
-    )
-    return any(host in url for host in ("127.0.0.1", "localhost", "[::1]"))
+    settings = _providers_map(data).get(provider)
+    if not isinstance(settings, dict):
+        return False
+    opts = settings.get("settings") or settings.get("options")
+    url = opts.get("baseURL") if isinstance(opts, dict) else ""
+    return _is_local_url(url)
 
 
 class OpenCode(Agent):
@@ -128,7 +155,7 @@ class OpenCode(Agent):
 
     @staticmethod
     def folder(home):
-        return Path(os.environ.get("XDG_CONFIG_HOME", str(home / ".config"))) / "opencode"
+        return _env_dir("XDG_CONFIG_HOME", home / ".config") / "opencode"
 
     def files(self, home):
         folder = self.folder(home)
@@ -147,11 +174,14 @@ class OpenCode(Agent):
         return {key: entry[key]} if key in entry else entry
 
     def owns(self, path, data):
-        return NAME in (data.get("providers") or data.get("provider") or {})
+        return NAME in _providers_map(data)
 
     def status(self, path, data, config):
-        provider = (data.get("providers", data.get("provider", {})) or {}).get(NAME, {})
-        url = provider.get("settings", provider.get("options", {})).get("baseURL")
+        provider = _providers_map(data).get(NAME)
+        if not isinstance(provider, dict):
+            return "missing" if not provider else "differs"
+        opts = provider.get("settings") or provider.get("options")
+        url = opts.get("baseURL") if isinstance(opts, dict) else None
         if url == f"http://127.0.0.1:{config.port}/v1":
             return "configured"
         return "missing" if not provider else "differs"
@@ -166,10 +196,7 @@ class OpenCode(Agent):
 
     def binding(self, home):
         path = self.folder(home) / "opencode.json"
-        state = (
-            Path(os.environ.get("XDG_STATE_HOME", str(home / ".local/state")))
-            / "opencode/model.json"
-        )
+        state = _env_dir("XDG_STATE_HOME", home / ".local/state") / "opencode/model.json"
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -179,7 +206,7 @@ class OpenCode(Agent):
         # over the config default, so it is the one the user actually runs.
         try:
             recent = json.loads(state.read_text(encoding="utf-8")).get("recent") or []
-            if recent and recent[0].get("modelID"):
+            if isinstance(recent, list) and recent and isinstance(recent[0], dict) and recent[0].get("modelID"):
                 model = f"{recent[0].get('providerID', '')}/{recent[0]['modelID']}"
         except (OSError, ValueError, AttributeError):
             pass
@@ -187,8 +214,9 @@ class OpenCode(Agent):
             provider, _, model_id = model.partition("/")
             definition = (value.get("providers") or value.get("provider") or {}).get(provider, {})
             options = definition.get("settings") or definition.get("options") or {}
+            base_url = options.get("baseURL")
             if model:
-                return model_id or model, options.get("baseURL", "").rstrip("/")
+                return model_id or model, ("" if base_url is None else base_url).rstrip("/")
         except AttributeError:
             pass  # A hand-edited file of another shape binds nothing, as on main.
         return "", ""
