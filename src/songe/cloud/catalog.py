@@ -70,7 +70,7 @@ TERMS = {
 def base_url(provider: str, custom: str = "") -> str:
     if provider in AGENT_PROVIDERS:
         return ""
-    return OPENROUTER_URL if provider == "openrouter" else custom.rstrip("/")
+    return OPENROUTER_URL if provider == "openrouter" else (custom or "").strip().rstrip("/")
 
 
 def provider_label(provider: str, url: str = "") -> str:
@@ -80,4 +80,4 @@ def provider_label(provider: str, url: str = "") -> str:
         return AGENTS[provider]["label"]
     from urllib.parse import urlparse
 
-    return urlparse(url).hostname or "custom endpoint"
+    return urlparse((url or "").strip()).hostname or "custom endpoint"

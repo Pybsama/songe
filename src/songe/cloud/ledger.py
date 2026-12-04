@@ -78,6 +78,9 @@ def calls(store, *, night=None, dream=None, since=None, until=None, limit=200):
     elif since is not None:
         where.append("at>=? AND at<=?")
         args += [since, until if until is not None else time.time()]
+    elif until is not None:
+        where.append("at<=?")
+        args.append(until)
     query = "SELECT * FROM cloud_calls"
     if where:
         query += " WHERE " + " AND ".join(where)
