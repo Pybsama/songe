@@ -45,20 +45,24 @@ class Aider(Agent):
     def configure(self, path, data, config, *, default=None, v2=False):
         from .opencode import context_for
 
-        data = dict(data)
+        data = dict(data) if isinstance(data, dict) else {}
         for public in exposed(config):
             name = model_name(public)
             context = context_for(config, public)
             if Path(path).name == SETTINGS:
-                entry = dict(data.get(name) or {})
+                raw_entry = data.get(name)
+                entry = dict(raw_entry) if isinstance(raw_entry, dict) else {}
                 entry["name"] = name
-                params = dict(entry.get("extra_params") or {})
+                raw_params = entry.get("extra_params")
+                params = dict(raw_params) if isinstance(raw_params, dict) else {}
                 params.update(api_base=f"http://127.0.0.1:{config.port}/v1", api_key="local")
                 entry["extra_params"] = params
                 data[name] = entry
             else:
+                raw_entry = data.get(name)
+                existing = raw_entry if isinstance(raw_entry, dict) else {}
                 data[name] = {
-                    **(data.get(name) or {}),
+                    **existing,
                     "max_input_tokens": context,
                     "max_output_tokens": min(4096, context // 2),
                     "litellm_provider": "openai",
@@ -91,23 +95,28 @@ class Aider(Agent):
         # (a --model on the command line is not something init can see).
         import yaml
 
-        model = os.environ.get("AIDER_MODEL")
-        if model is None:
+        model = (os.environ.get("AIDER_MODEL") or "").strip()
+        if not model:
             try:
                 conf = yaml.safe_load((home / ".aider.conf.yml").read_text(encoding="utf-8"))
             except (OSError, ValueError, yaml.YAMLError):
                 conf = None
-            model = conf.get("model") if isinstance(conf, dict) else None
-        return isinstance(model, str) and model.startswith(PREFIX)
+            raw = conf.get("model") if isinstance(conf, dict) else None
+            model = raw.strip() if isinstance(raw, str) else ""
+        return model.startswith(PREFIX)
 
     def owns(self, path, data):
-        return any(str(key).startswith(PREFIX) for key in data)
+        return isinstance(data, dict) and any(str(key).startswith(PREFIX) for key in data)
 
     def status(self, path, data, config):
         if Path(path).name != SETTINGS:
             return None
+        if not isinstance(data, dict):
+            return "missing"
         bases = {
-            (entry.get("extra_params") or {}).get("api_base")
+            entry["extra_params"].get("api_base")
+            if isinstance(entry, dict) and isinstance(entry.get("extra_params"), dict)
+            else None
             for key, entry in data.items()
             if str(key).startswith(PREFIX)
         }

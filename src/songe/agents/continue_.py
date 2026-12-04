@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .. import NAME
 from ..models.names import exposed
-from .base import Agent, YAMLSectionCodec
+from .base import Agent, YAMLSectionCodec, yaml12
 
 CONFIG = "config.yaml"
 CODEC = YAMLSectionCodec("models", "name")
@@ -24,9 +24,9 @@ DOCUMENT = {"name": "Main Config", "version": "1.0.0", "schema": "v1"}
 
 
 def folder(home):
-    configured = os.environ.get("CONTINUE_GLOBAL_DIR")
+    configured = (os.environ.get("CONTINUE_GLOBAL_DIR") or "").strip()
     if configured:
-        return Path(configured).absolute()
+        return Path(configured).expanduser().absolute()
     return home / ".continue"
 
 
@@ -42,7 +42,7 @@ def max_tokens(context):
 
 
 def songe_entries(data):
-    models = data.get("models")
+    models = data.get("models") if isinstance(data, dict) else None
     if not isinstance(models, dict):
         return {}
     return {k: v for k, v in models.items() if str(k).startswith(f"{NAME}/")}
@@ -62,7 +62,7 @@ class Continue(Agent):
         path = Path(path)
         return path.name == CONFIG and (
             path.parent.name == ".continue"
-            or path.parent == folder(Path.home())
+            or path.parent.expanduser().absolute() == folder(Path.home()).expanduser().absolute()
         )
 
     def codec(self, path):
@@ -80,12 +80,14 @@ class Continue(Agent):
     def configure(self, path, data, config, *, default=None, v2=False):
         from .opencode import context_for
 
-        data = {**DOCUMENT, **data}
-        models = dict(data.get("models") or {})
+        data = {**DOCUMENT, **(data if isinstance(data, dict) else {})}
+        raw_models = data.get("models")
+        models = dict(raw_models) if isinstance(raw_models, dict) else {}
         for public in exposed(config):
             context = context_for(config, public)
-            new = public not in models
-            entry = dict(models.get(public) or {})
+            raw_entry = models.get(public)
+            new = not isinstance(raw_entry, dict)
+            entry = dict(raw_entry) if isinstance(raw_entry, dict) else {}
             entry.update(
                 name=public,
                 provider="openai",
@@ -98,8 +100,10 @@ class Continue(Agent):
                 # knows, and Agent mode needs it. Set once: a user who took
                 # it out keeps it out.
                 entry["capabilities"] = ["tool_use"]
+            raw_options = entry.get("defaultCompletionOptions")
+            options = raw_options if isinstance(raw_options, dict) else {}
             entry["defaultCompletionOptions"] = {
-                **(entry.get("defaultCompletionOptions") or {}),
+                **options,
                 "contextLength": context,
                 "maxTokens": max_tokens(context),
             }
@@ -115,8 +119,9 @@ class Continue(Agent):
         return str(key).startswith(f"{NAME}/") and key not in exposed(config)
 
     def restored(self, path, current, original):
-        models = current.get("models")
-        before = original.get("models") or {}
+        models = current.get("models") if isinstance(current, dict) else None
+        raw_before = original.get("models") if isinstance(original, dict) else None
+        before = raw_before if isinstance(raw_before, dict) else {}
         if isinstance(models, dict):
             for name in list(models):
                 entry = models[name]
@@ -141,7 +146,10 @@ class Continue(Agent):
         return bool(songe_entries(data))
 
     def status(self, path, data, config):
-        bases = {entry.get("apiBase") for entry in songe_entries(data).values()}
+        bases = {
+            entry.get("apiBase") if isinstance(entry, dict) else None
+            for entry in songe_entries(data).values()
+        }
         if not bases:
             return "missing"
         return "configured" if bases == {f"http://127.0.0.1:{config.port}/v1"} else "differs"
@@ -149,6 +157,8 @@ class Continue(Agent):
     def on_songe(self, home):
         # The chat model picked in Continue, kept per profile in its global
         # context; with none picked, the first model in config.yaml.
+        import yaml
+
         here = folder(home)
         try:
             context = json.loads((here / "index/globalContext.json").read_text(encoding="utf-8"))
@@ -156,14 +166,24 @@ class Continue(Agent):
             context = {}
         profiles = context.get("selectedModelsByProfileId") if isinstance(context, dict) else None
         picked = [
-            chosen.get("chat")
+            chosen["chat"].strip()
             for chosen in (profiles.values() if isinstance(profiles, dict) else ())
-            if isinstance(chosen, dict) and chosen.get("chat")
+            if isinstance(chosen, dict)
+            and isinstance(chosen.get("chat"), str)
+            and chosen["chat"].strip()
         ]
         if picked:
-            return any(str(name).startswith(f"{NAME}/") for name in picked)
+            return any(name.startswith(f"{NAME}/") for name in picked)
         try:
-            models = list(CODEC.load((here / CONFIG).read_bytes()).get("models") or {})
-        except (OSError, ValueError):
+            document = yaml.load(
+                (here / CONFIG).read_text(encoding="utf-8"),
+                Loader=yaml12()[0],
+            )
+        except (OSError, ValueError, yaml.YAMLError):
             return False
-        return bool(models) and str(models[0]).startswith(f"{NAME}/")
+        models = document.get("models") if isinstance(document, dict) else None
+        if not isinstance(models, list) or not models:
+            return False
+        first = models[0]
+        name = first.get("name") if isinstance(first, dict) else None
+        return isinstance(name, str) and name.startswith(f"{NAME}/")
