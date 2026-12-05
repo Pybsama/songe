@@ -272,16 +272,16 @@ def _split_windows_command(command):
     quoted flag values such as `--model="C:\\My Models\\qwen.gguf"`."""
     words = []
     current = []
-    quote = None
+    in_quote = False
     in_token = False
     for ch in command or "":
-        if quote is not None:
-            if ch == quote:
-                quote = None
+        if in_quote:
+            if ch == '"':
+                in_quote = False
             else:
                 current.append(ch)
-        elif ch in "\"'":
-            quote = ch
+        elif ch == '"':
+            in_quote = True
             in_token = True
         elif ch.isspace():
             if in_token:
@@ -291,7 +291,7 @@ def _split_windows_command(command):
         else:
             current.append(ch)
             in_token = True
-    if quote is not None:
+    if in_quote:
         return None
     if in_token:
         words.append("".join(current))
