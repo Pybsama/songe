@@ -66,14 +66,10 @@ class Pi(Agent):
         return configure(data, config)
 
     def owns(self, path, data):
-        providers = data.get("providers") or data.get("provider") if isinstance(data, dict) else None
-        return isinstance(providers, dict) and NAME in providers
+        return NAME in (data.get("providers") or data.get("provider") or {})
 
     def status(self, path, data, config):
-        providers = data.get("providers") or data.get("provider") if isinstance(data, dict) else None
-        provider = providers.get(NAME) if isinstance(providers, dict) else None
-        if not isinstance(provider, dict):
-            return "missing" if not provider else "differs"
+        provider = (data.get("providers", data.get("provider", {})) or {}).get(NAME, {})
         if provider.get("baseUrl") == f"http://127.0.0.1:{config.port}/v1":
             return "configured"
         return "missing" if not provider else "differs"
@@ -90,23 +86,15 @@ class Pi(Agent):
         folder = self.folder(home)
         try:
             value = json.loads((folder / "settings.json").read_text(encoding="utf-8"))
-            if not isinstance(value, dict):
-                return "", ""
             model = value.get("defaultModel") or value.get("model")
             models = (
                 json.loads((folder / "models.json").read_text(encoding="utf-8"))
                 if (folder / "models.json").is_file()
                 else {}
             )
-            providers = models.get("providers") if isinstance(models, dict) else None
-            provider = (
-                providers.get(value.get("defaultProvider"))
-                if isinstance(providers, dict)
-                else None
-            )
-            base_url = provider.get("baseUrl") if isinstance(provider, dict) else ""
+            provider = models.get("providers", {}).get(value.get("defaultProvider"), {})
             if isinstance(model, str):
-                return model, (base_url if isinstance(base_url, str) else "").rstrip("/")
+                return model, provider.get("baseUrl", "").rstrip("/")
         except (OSError, ValueError, AttributeError):
             pass
         return "", ""
