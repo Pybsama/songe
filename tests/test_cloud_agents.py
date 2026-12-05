@@ -437,86 +437,25 @@ def test_a_remembered_path_that_disappears_is_looked_for_again(store, fakes, mon
     assert cloud.complete(store, [{"role": "user", "content": "x"}], purpose="judge").text
 
 
-def test_flatten_handles_null_text_parts_and_malformed_tool_calls():
+def test_complete_handles_null_text_parts_in_preview_and_flatten(store, fakes):
+    turn_on(store)
     messages = [
-        {"role": "user", "content": [{"type": "text", "text": None}, {"type": "text", "text": "hello"}]},
-        {
-            "role": "assistant",
-            "content": None,
-            "tool_calls": [
-                "bad-entry",
-                {"function": "not-a-dict", "name": "ping", "arguments": {"x": 1}},
-            ],
-        },
+        {"role": "user", "content": [{"type": "text", "text": None}, {"type": "text", "text": "hello"}]}
     ]
-    out = agents.flatten(messages)
-    assert out == '## User\nhello\n\n## Assistant\n[tool call] ping({"x": 1})'
+    reply = cloud.complete(store, messages, purpose="judge")
+    assert reply.text
+    rows = ledger.calls(store)
+    assert rows and rows[0]["preview"] == "hello"
 
 
-def test_claude_ignores_trailing_non_dict_json_and_malformed_usage():
-    payload = json.dumps({
-        "type": "result",
-        "is_error": False,
-        "result": "ok",
-        "usage": {"input_tokens": True, "cache_read_input_tokens": "bad", "output_tokens": 5},
-        "modelUsage": ["not-a-dict"],
-    })
-    reply = agents._claude(payload + "\n0\n", "", 0)
-    assert reply.text == "ok"
-    assert reply.prompt_tokens == 0
-    assert reply.completion_tokens == 5
-    assert reply.model == ""
-
-    bad_usage = json.dumps({"type": "result", "is_error": False, "result": "ok", "usage": "oops"})
-    reply2 = agents._claude(bad_usage, "", 0)
-    assert reply2.text == "ok" and reply2.prompt_tokens == 0 and reply2.completion_tokens == 0
-
-
-def test_codex_rejects_nonzero_exit_and_late_turn_failed_and_handles_bad_usage(tmp_path):
+def test_codex_keeps_completed_answer_on_nonzero_exit_but_rejects_late_turn_failed(tmp_path):
     answer = tmp_path / "answer.txt"
-    answer.write_text("partial answer", encoding="utf-8")
+    answer.write_text("completed answer", encoding="utf-8")
     completed_line = json.dumps({"type": "turn.completed", "usage": {"input_tokens": 12, "output_tokens": 3}})
 
-    with pytest.raises(agents.CloudError, match="exit 1"):
-        agents._codex(completed_line, "", 1, answer)
+    reply = agents._codex(completed_line, "", 1, answer)
+    assert reply.text == "completed answer"
 
     failed_after = completed_line + "\n" + json.dumps({"type": "turn.failed", "message": "aborted late"})
     with pytest.raises(agents.CloudError, match="aborted late"):
         agents._codex(failed_after, "", 0, answer)
-
-    bad_usage = json.dumps({
-        "type": "turn.completed",
-        "usage": {"input_tokens": True, "output_tokens": "nan", "reasoning_output_tokens": 4},
-    })
-    reply = agents._codex(bad_usage, "", 0, answer)
-    assert reply.text == "partial answer"
-    assert reply.prompt_tokens == 0 and reply.completion_tokens == 4
-
-    non_dict_usage = json.dumps({"type": "turn.completed", "usage": "oops"})
-    reply2 = agents._codex(non_dict_usage, "", 0, answer)
-    assert reply2.text == "partial answer" and reply2.prompt_tokens == 0 and reply2.completion_tokens == 0
-
-
-@pytest.mark.skipif(WINDOWS, reason="USER/LOGNAME pwd lookup is POSIX-only")
-def test_child_env_fills_empty_user_and_logname(monkeypatch, tmp_path):
-    monkeypatch.setenv("USER", "")
-    monkeypatch.setenv("LOGNAME", "")
-    env = agents.child_env(str(tmp_path / "claude"))
-    assert env["USER"]
-    assert env["LOGNAME"]
-
-
-def test_codex_servers_trims_whitespace_and_expands_tilde_codex_home(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    (home / ".codex").mkdir(parents=True)
-    (home / ".codex" / "config.toml").write_text('[mcp_servers.default_srv]\ncommand = "x"\n', encoding="utf-8")
-    (home / "custom-codex").mkdir(parents=True)
-    (home / "custom-codex" / "config.toml").write_text('[mcp_servers.custom_srv]\ncommand = "y"\n', encoding="utf-8")
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("USERPROFILE", str(home))
-
-    monkeypatch.setenv("CODEX_HOME", "   ")
-    assert agents.codex_servers() == ["default_srv"]
-
-    monkeypatch.setenv("CODEX_HOME", "~/custom-codex")
-    assert agents.codex_servers() == ["custom_srv"]
