@@ -15,7 +15,6 @@ shell history), so scripts give it through SONGE_CLOUD_API_KEY.
 from __future__ import annotations
 
 import getpass
-import math
 import sys
 import time
 
@@ -23,17 +22,7 @@ from rich.text import Text
 
 from .. import NAME
 from ..terminal import console, error, facts, result, step
-from . import (
-    MAX_BUDGET,
-    MAX_CALLS,
-    agents,
-    catalog,
-    keys,
-    ledger,
-    load,
-    summary,
-    update,
-)
+from . import agents, catalog, keys, ledger, load, summary, update
 from . import test as run_test
 
 
@@ -90,7 +79,7 @@ def choose_provider(args, current, interactive):
     default = str(choices.index(current.provider) + 1) if current.provider in choices else "1"
     while True:
         answer = ask(f"Choose 1 to {len(choices)}", default)
-        if answer.isascii() and answer.isdigit() and 1 <= int(answer) <= len(choices):
+        if answer.isdigit() and 1 <= int(answer) <= len(choices):
             return choices[int(answer) - 1]
 
 
@@ -129,7 +118,7 @@ def choose_model(args, current, provider, interactive):
         out.print(Text("Model · the id your endpoint uses"))
     while True:
         answer = ask("Model", default)
-        if answer.isascii() and answer.isdigit() and provider == "openrouter":
+        if answer.isdigit() and provider == "openrouter":
             index = int(answer) - 1
             if 0 <= index < len(catalog.CURATED):
                 return catalog.CURATED[index][0]
@@ -170,11 +159,9 @@ def choose_budget(args, current, interactive):
     while True:
         answer = ask("Nightly budget in USD", f"{current.budget_usd:.2f}").lstrip("$")
         try:
-            budget = float(answer)
+            return float(answer)
         except ValueError:
             continue
-        if math.isfinite(budget) and 0 < budget <= MAX_BUDGET:
-            return budget
 
 
 def choose_budget_calls(args, current, provider, interactive):
@@ -186,10 +173,8 @@ def choose_budget_calls(args, current, provider, interactive):
         return default
     while True:
         answer = ask("Calls per night", str(default))
-        if answer.isascii() and answer.isdigit():
-            calls = int(answer)
-            if 0 < calls <= MAX_CALLS:
-                return calls
+        if answer.isdigit():
+            return int(answer)
 
 
 def turn_on(args, store):
