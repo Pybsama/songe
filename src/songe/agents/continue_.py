@@ -24,9 +24,9 @@ DOCUMENT = {"name": "Main Config", "version": "1.0.0", "schema": "v1"}
 
 
 def folder(home):
-    configured = (os.environ.get("CONTINUE_GLOBAL_DIR") or "").strip()
+    configured = os.environ.get("CONTINUE_GLOBAL_DIR")
     if configured:
-        return Path(configured).expanduser().absolute()
+        return Path(configured).absolute()
     return home / ".continue"
 
 
@@ -42,7 +42,7 @@ def max_tokens(context):
 
 
 def songe_entries(data):
-    models = data.get("models") if isinstance(data, dict) else None
+    models = data.get("models")
     if not isinstance(models, dict):
         return {}
     return {k: v for k, v in models.items() if str(k).startswith(f"{NAME}/")}
@@ -62,7 +62,7 @@ class Continue(Agent):
         path = Path(path)
         return path.name == CONFIG and (
             path.parent.name == ".continue"
-            or path.parent.expanduser().absolute() == folder(Path.home()).expanduser().absolute()
+            or path.parent == folder(Path.home())
         )
 
     def codec(self, path):
@@ -80,14 +80,12 @@ class Continue(Agent):
     def configure(self, path, data, config, *, default=None, v2=False):
         from .opencode import context_for
 
-        data = {**DOCUMENT, **(data if isinstance(data, dict) else {})}
-        raw_models = data.get("models")
-        models = dict(raw_models) if isinstance(raw_models, dict) else {}
+        data = {**DOCUMENT, **data}
+        models = dict(data.get("models") or {})
         for public in exposed(config):
             context = context_for(config, public)
-            raw_entry = models.get(public)
-            new = not isinstance(raw_entry, dict)
-            entry = dict(raw_entry) if isinstance(raw_entry, dict) else {}
+            new = public not in models
+            entry = dict(models.get(public) or {})
             entry.update(
                 name=public,
                 provider="openai",
@@ -100,10 +98,8 @@ class Continue(Agent):
                 # knows, and Agent mode needs it. Set once: a user who took
                 # it out keeps it out.
                 entry["capabilities"] = ["tool_use"]
-            raw_options = entry.get("defaultCompletionOptions")
-            options = raw_options if isinstance(raw_options, dict) else {}
             entry["defaultCompletionOptions"] = {
-                **options,
+                **(entry.get("defaultCompletionOptions") or {}),
                 "contextLength": context,
                 "maxTokens": max_tokens(context),
             }
@@ -119,9 +115,8 @@ class Continue(Agent):
         return str(key).startswith(f"{NAME}/") and key not in exposed(config)
 
     def restored(self, path, current, original):
-        models = current.get("models") if isinstance(current, dict) else None
-        raw_before = original.get("models") if isinstance(original, dict) else None
-        before = raw_before if isinstance(raw_before, dict) else {}
+        models = current.get("models")
+        before = original.get("models") or {}
         if isinstance(models, dict):
             for name in list(models):
                 entry = models[name]
@@ -146,10 +141,7 @@ class Continue(Agent):
         return bool(songe_entries(data))
 
     def status(self, path, data, config):
-        bases = {
-            entry.get("apiBase") if isinstance(entry, dict) else None
-            for entry in songe_entries(data).values()
-        }
+        bases = {entry.get("apiBase") for entry in songe_entries(data).values()}
         if not bases:
             return "missing"
         return "configured" if bases == {f"http://127.0.0.1:{config.port}/v1"} else "differs"
