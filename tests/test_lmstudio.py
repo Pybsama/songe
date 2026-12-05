@@ -280,7 +280,7 @@ def test_first_load_has_room_for_an_agents_prompt(
     assert lms.contexts == [expected]
 
 
-async def test_unload_returns_explicit_bool_for_pending_completed_and_gone(tmp_path):
+async def test_unload_return_values_for_completed_pending_and_gone(tmp_path):
     lms = FakeLMS(tmp_path)
     version = {
         "artifact": str(tmp_path / "songe/granite/night-1"),
@@ -288,20 +288,54 @@ async def test_unload_returns_explicit_bool_for_pending_completed_and_gone(tmp_p
     }
     await lms.load(version)
 
-    # Completed unload must return True, not None.
+    # Completed unload returns True and removes the claim.
     assert await lms.unload(version) is True
     assert "songe/granite/night-1" not in lms.owned
 
-    # Pending claim was not unloaded yet: must return False so callers keep retrying.
+    # Pending claim marks reclaim and returns a non-False value so callers
+    # like release_press_load do not spin-retry before the load finishes.
     lms.owned["songe/granite/night-1"] = dict(version, pending=True)
-    assert await lms.unload(version) is False
-    assert "songe/granite/night-1" in lms.owned
+    assert await lms.unload(version) is not False
+    assert lms.owned["songe/granite/night-1"]["reclaim"] is True
 
     # Claim missing from live listing is no longer loaded: returns True.
     lms.owned["songe/granite/night-1"] = dict(
         version, runtime_instance="instance-stale", pending=False
     )
     assert await lms.unload(version) is True
+
+
+async def test_release_press_load_with_pending_lmstudio_claim_completes_once(
+    config, store, tmp_path
+):
+    from songe.schedule import ModelScheduler
+
+    unload_calls = 0
+
+    class CountingLMS(FakeLMS):
+        async def unload(self, version, still=None):
+            nonlocal unload_calls
+            unload_calls += 1
+            return await super().unload(version, still=still)
+
+    lms = CountingLMS(tmp_path)
+    lms.store = store
+    version = {
+        "artifact": str(tmp_path / "songe/granite/night-1"),
+        "identifier": "songe/granite/night-1",
+    }
+    lms.owned = {"songe/granite/night-1": dict(version, pending=True)}
+    scheduler = ModelScheduler(config, store, lms)
+    scheduler.press_loads["songe/granite/night-1"] = {
+        "version": version,
+        "used": False,
+    }
+
+    await scheduler.release_press_load("songe/granite/night-1")
+    assert unload_calls == 1
+    assert scheduler.press_loads == {}
+    assert lms.owned["songe/granite/night-1"]["reclaim"] is True
+    assert lms.owned["songe/granite/night-1"]["pending"] is True
 
 
 async def test_loaded_bytes_skips_null_bool_and_nonfinite_size_fields(tmp_path):

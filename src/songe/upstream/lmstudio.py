@@ -480,7 +480,7 @@ class LMStudio:
         owned["reclaim"] = True
         self.save_claims()
         if owned.get("pending"):
-            return False
+            return
         live = await self.live_owned()
         if identifier not in self.owned or identifier not in live:
             return True
