@@ -445,7 +445,7 @@ def test_complete_handles_null_text_parts_in_preview_and_flatten(store, fakes):
     reply = cloud.complete(store, messages, purpose="judge")
     assert reply.text
     rows = ledger.calls(store)
-    assert rows and rows[0]["preview"] == "hello"
+    assert rows and rows[-1]["preview"] == "hello"
 
 
 def test_codex_keeps_completed_answer_on_nonzero_exit_but_rejects_late_turn_failed(tmp_path):
