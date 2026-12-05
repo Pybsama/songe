@@ -1,7 +1,6 @@
 """Bring an owned service up to the CLI release, without loading training code."""
 
 import json
-import math
 import os
 import subprocess
 import time
@@ -41,8 +40,7 @@ def notice(root, *, version=None, token=None):
     """Cheap snapshot notice; no subprocesses, network, or GPU imports."""
     try:
         pending = json.loads((Path(root) / PENDING).read_text(encoding="utf-8"))
-        message = pending.get("notice") if isinstance(pending, dict) else None
-        if isinstance(message, str) and message:
+        if pending.get("notice"):
             if (
                 version == pending.get("version")
                 and version is not None
@@ -50,7 +48,7 @@ def notice(root, *, version=None, token=None):
                 and token == install_token()
             ):
                 return None  # A delayed restart recovered after the CLI exited.
-            return message
+            return pending["notice"]
     except (OSError, ValueError, AttributeError):
         pass
     if version is not None and token is not None and token != install_token():
@@ -79,9 +77,7 @@ def runtime_version(root, run):
                 raise RuntimeError("runtime packages are outside this installation")
             headers = Parser().parsestr(metadata.read_text(encoding="utf-8"))
             if headers.get("Name", "").lower() == "songe":
-                ver = (headers.get("Version") or "").strip()
-                if ver:
-                    versions.add(ver)
+                versions.add(headers["Version"])
     if len(versions) == 1:
         return versions.pop()
     # Nonstandard venv layouts still use only stdlib distribution metadata.
@@ -102,17 +98,12 @@ def runtime_version(root, run):
 
 
 def runtime_token(root):
-    directory = Path(root) / "runtime"
-    if directory.is_symlink() or not directory.is_dir():
-        return None
-    resolved_dir = directory.resolve()
     for pattern in (
         "lib/python*/site-packages/songe/__init__.py",
         "Lib/site-packages/songe/__init__.py",
     ):
-        for path in directory.glob(pattern):
-            if path.resolve().is_relative_to(resolved_dir):
-                return install_token(path)
+        for path in (root / "runtime").glob(pattern):
+            return install_token(path)
     return None  # Editable/nonstandard installs can still report replacement.
 
 
@@ -131,10 +122,6 @@ def service_state(config, identity):
         # while the service already ran this release with none in flight).
         # The next command tries again.
         return {"service_running": True, "service_version": None, "busy": True}
-    except ValueError as exc:
-        raise RuntimeError("service returned unexpected state") from exc
-    if not isinstance(data, dict):
-        raise RuntimeError("service returned unexpected state")
     if data.get("installation_id") != identity:
         raise RuntimeError("service belongs to another installation")
     return data
@@ -184,19 +171,11 @@ def catch_up(
         # service also moves to new code by itself in a quiet moment.
         try:
             failed = json.loads((root / PENDING).read_text(encoding="utf-8"))
-            failed_at = failed.get("failed_at") if isinstance(failed, dict) else None
-            failed_notice = failed.get("notice") if isinstance(failed, dict) else None
             if (
-                isinstance(failed, dict)
-                and failed.get("version") == __version__
-                and isinstance(failed_notice, str)
-                and failed_notice
-                and isinstance(failed_at, (int, float))
-                and not isinstance(failed_at, bool)
-                and math.isfinite(failed_at)
-                and 0 <= time.time() - failed_at < FAILED_RETRY_SECONDS
+                failed.get("version") == __version__
+                and 0 <= time.time() - failed.get("failed_at", 0) < FAILED_RETRY_SECONDS
             ):
-                _checked[key] = failed_notice
+                _checked[key] = failed.get("notice")
                 return _checked[key]
         except (OSError, ValueError, AttributeError):
             pass

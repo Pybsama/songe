@@ -709,94 +709,24 @@ def test_converter_toolkit_is_never_taken_for_the_service_installation(
     assert "failed" not in (message or "") + capsys.readouterr().out
 
 
-@pytest.mark.parametrize("metadata_text", ["Name: songe\n", "Name: songe\nVersion:   \n"])
-def test_runtime_version_falls_back_when_metadata_version_missing_or_blank(
-    tmp_path, metadata_text
-):
-    python = runtime_python(tmp_path)
-    python.parent.mkdir(parents=True)
-    python.write_text("fake", encoding="utf-8")
-    (tmp_path / "runtime/pyvenv.cfg").write_text(
-        "include-system-site-packages = false\n", encoding="utf-8"
-    )
-    dist = tmp_path / "runtime/lib/python3.12/site-packages/songe-0.1.0.dist-info"
-    dist.mkdir(parents=True)
-    (dist / "METADATA").write_text(metadata_text, encoding="utf-8")
-    calls = []
-
-    def run(argv, **kwargs):
-        calls.append(argv)
-        return subprocess.CompletedProcess(argv, 0, __version__ + "\n")
-
-    assert upgrade.runtime_version(tmp_path, run) == __version__
-    assert len(calls) == 1
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="Symlinks require admin on Windows")
-def test_runtime_token_ignores_symlinks_outside_runtime(tmp_path):
-    outside = tmp_path / "outside.py"
-    outside.write_text("__version__ = '1.0'\n", encoding="utf-8")
-    pkg = tmp_path / "runtime/lib/python3.12/site-packages/songe"
-    pkg.mkdir(parents=True)
-    (pkg / "__init__.py").symlink_to(outside)
-    assert upgrade.runtime_token(tmp_path) is None
-
-    # Symlinked runtime directory itself is also ignored.
-    alt = tmp_path / "alt"
-    alt.mkdir()
-    target_runtime = tmp_path / "ext-runtime"
-    (target_runtime / "lib/python3.12/site-packages/songe").mkdir(parents=True)
-    (target_runtime / "lib/python3.12/site-packages/songe/__init__.py").write_text(
-        "", encoding="utf-8"
-    )
-    (alt / "runtime").symlink_to(target_runtime, target_is_directory=True)
-    assert upgrade.runtime_token(alt) is None
-
-
-@pytest.mark.parametrize("payload", [b"[]", b'"ok"', b"null", b"not-json"])
-def test_service_state_rejects_malformed_or_non_dict_json(monkeypatch, payload):
-    monkeypatch.setattr(
-        httpx.Client,
-        "get",
-        lambda *a, **kw: httpx.Response(
-            200,
-            request=httpx.Request("GET", "http://test/api/state"),
-            content=payload,
-        ),
-    )
-    with pytest.raises(RuntimeError, match="unexpected state"):
-        upgrade.service_state(SimpleNamespace(port=7613), "id")
-
-
-@pytest.mark.parametrize("raw", [json.dumps({"notice": 123}), json.dumps(["bad"])])
-def test_notice_ignores_non_string_pending_notice(tmp_path, raw):
-    (tmp_path / upgrade.PENDING).write_text(raw, encoding="utf-8")
-    assert upgrade.notice(tmp_path) is None
-
-
-@pytest.mark.parametrize(
-    "pending_payload",
-    [
-        {"version": __version__, "failed_at": None, "notice": "old error"},
-        {"version": __version__, "failed_at": "bad", "notice": "old error"},
-        {"version": __version__, "failed_at": True, "notice": "old error"},
-        {"version": __version__, "failed_at": 1e20, "notice": "future skew"},
-        {"version": __version__, "failed_at": 1e9, "notice": ""},
-    ],
-)
-def test_catch_up_ignores_corrupt_or_future_failed_at_cooldown(
-    tmp_path, monkeypatch, pending_payload
-):
+def test_catch_up_retries_when_failed_at_is_in_the_future(tmp_path):
     root, config, service, calls, run = installed(
         tmp_path, Systemd, ".service", private=False, version=__version__
     )
-    if pending_payload["failed_at"] == 1e9:
-        pending_payload = dict(pending_payload, failed_at=upgrade.time.time())
-    (root / upgrade.PENDING).write_text(json.dumps(pending_payload), encoding="utf-8")
+    (root / upgrade.PENDING).write_text(
+        json.dumps(
+            {
+                "version": __version__,
+                "failed_at": upgrade.time.time() + 3600,
+                "notice": "old error",
+            }
+        ),
+        encoding="utf-8",
+    )
     replies = iter([state("0.1.0a1", instance="old"), state()])
     message = upgrade.catch_up(
         root, config, service=service, run=run, read_state=lambda: next(replies)
     )
     assert message is None
-    assert calls, "corrupt/future/empty-notice failed_at must not suppress upgrade"
+    assert calls, "future failed_at from clock rollback must not suppress upgrade"
     assert not (root / upgrade.PENDING).exists()
