@@ -269,28 +269,51 @@ def llamaswap_running(root, transport=None):
 
 def _split_windows_command(command):
     """Split a Windows command line keeping backslashes literal and handling
-    quoted flag values such as `--model="C:\\My Models\\qwen.gguf"`."""
+    double-quoted arguments (including `--model="C:\\My Models\\qwen.gguf"`).
+
+    Unquoted apostrophes inside paths (such as `C:\\Users\\O'Brien\\qwen.gguf`)
+    stay literal. A standalone `'...'` token delimited by whitespace/EOL is
+    still unquoted so POSIX llama-swap commands returned by `/running` keep
+    working cross-platform.
+    """
+    text = command or ""
     words = []
     current = []
     in_quote = False
     in_token = False
-    for ch in command or "":
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
         if in_quote:
             if ch == '"':
                 in_quote = False
             else:
                 current.append(ch)
+            i += 1
+        elif not in_token and ch == "'":
+            end = text.find("'", i + 1)
+            if end != -1 and (end + 1 == n or text[end + 1].isspace()):
+                words.append(text[i + 1 : end])
+                i = end + 1
+            else:
+                current.append(ch)
+                in_token = True
+                i += 1
         elif ch == '"':
             in_quote = True
             in_token = True
+            i += 1
         elif ch.isspace():
             if in_token:
                 words.append("".join(current))
                 current = []
                 in_token = False
+            i += 1
         else:
             current.append(ch)
             in_token = True
+            i += 1
     if in_quote:
         return None
     if in_token:

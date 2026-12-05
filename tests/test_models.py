@@ -1635,6 +1635,11 @@ def test_llama_swap_commands_keep_windows_paths():
     assert discovery.command_flag(equals_quoted, "-c", "--ctx-size", windows=True) == "16384"
     unquoted_apostrophe = r"llama-server.exe --model C:\Users\O'Brien\qwen.gguf"
     assert discovery.command_flag(unquoted_apostrophe, "--model", windows=True) == r"C:\Users\O'Brien\qwen.gguf"
+    equals_apostrophe = r"llama-server.exe --model=C:\Users\O'Brien\qwen.gguf"
+    assert discovery.command_flag(equals_apostrophe, "--model", windows=True) == r"C:\Users\O'Brien\qwen.gguf"
+    leading_apostrophe = r"llama-server.exe --model 'temp.gguf"
+    assert discovery.command_flag(leading_apostrophe, "--model", windows=True) == r"'temp.gguf"
+    assert discovery.command_flag("x --ctx-size=4096 -m 'a b.gguf'", "-m", "--model", windows=True) == "a b.gguf"
     apostrophe = r'''llama-server.exe --model="C:\Users\O'Brien\qwen.gguf"'''
     assert discovery.command_flag(apostrophe, "--model", windows=True) == r"C:\Users\O'Brien\qwen.gguf"
     assert discovery.command_flag('llama-server.exe --model="C:\\unclosed', "--model", windows=True) is None
